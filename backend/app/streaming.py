@@ -15,6 +15,7 @@ from typing import Any, AsyncIterator
 
 from app.providers import get_provider
 from app.providers.anthropic_provider import AnthropicProvider
+from app.providers.base import ExtractorError, provider_error_message
 from app.providers.openai_provider import OpenAIProvider
 from app.schema import (
     CONFIDENCE_KEY,
@@ -140,11 +141,13 @@ async def stream_extract(
         full = await asyncio.wait_for(
             impl.extract(image_png, schema), timeout=_STREAM_TIMEOUT_S
         )
-    except Exception as e:  # noqa: BLE001
+    except ExtractorError as e:
         yield {"type": "error", "message": str(e)}
         return
+    except Exception:  # noqa: BLE001
+        full = None
     if not isinstance(full, dict):
-        yield {"type": "error", "message": "extraction failed"}
+        yield {"type": "error", "message": provider_error_message(impl.name)}
         return
     quotes_raw = full.pop(EVIDENCE_KEY, None)
     quotes = (
@@ -178,7 +181,6 @@ async def _stream_anthropic(
     image_png: bytes,
     schema: list[FieldDef],
 ) -> AsyncIterator[dict]:
-    client = provider._get_client()  # type: ignore[attr-defined]
     model = os.environ.get("ANTHROPIC_MODEL", _DEFAULT_ANTHROPIC_MODEL)
     image_b64 = base64.standard_b64encode(image_png).decode("ascii")
     tool: dict[str, Any] = {
@@ -199,6 +201,7 @@ async def _stream_anthropic(
     final_input: dict | None = None
 
     try:
+        client = provider._get_client()  # type: ignore[attr-defined]
         async with client.messages.stream(
             model=model,
             max_tokens=4096,
@@ -268,12 +271,12 @@ async def _stream_anthropic(
 
     except Exception as e:  # noqa: BLE001
         logger.warning("anthropic stream failed: %s", e)
-        yield {"type": "error", "message": str(e)}
+        yield {"type": "error", "message": provider_error_message(provider.name, getattr(e, "status_code", None))}
         return
 
     if final_input is None:
         # No tool_use block returned at all.
-        yield {"type": "error", "message": "no tool result"}
+        yield {"type": "error", "message": provider_error_message(provider.name)}
         return
 
     quotes_raw = final_input.pop(EVIDENCE_KEY, None)

@@ -752,7 +752,8 @@ input, select, textarea { font-family: inherit; }
   text-transform: uppercase;
   transition: color 120ms ease;
 }
-.link:hover { color: var(--ink); }
+.link:hover:not(:disabled) { color: var(--ink); }
+.link:disabled { opacity: 0.5; cursor: default; }
 .link.danger { color: var(--accent); }
 .link.danger:hover { color: var(--ink); }
 

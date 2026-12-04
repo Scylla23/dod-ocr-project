@@ -7,8 +7,9 @@ import logging
 import os
 from typing import Any
 
-from openai import AsyncOpenAI
+from openai import APIStatusError, AsyncOpenAI
 
+from app.providers.base import ExtractorError, provider_error_message
 from app.schema import (
     CONFIDENCE_KEY,
     CONFIDENCE_PROMPT,
@@ -68,6 +69,11 @@ class OpenAIProvider:
 
     def _get_client(self) -> AsyncOpenAI:
         if self._client is None:
+            if not self._api_key:
+                raise ExtractorError(
+                    "openai is missing its service API key. Ask an administrator to configure it, "
+                    "or upload again with another model."
+                )
             self._client = AsyncOpenAI(api_key=self._api_key, base_url=self._base_url)
         return self._client
 
@@ -114,6 +120,8 @@ class OpenAIProvider:
             )
         except Exception as e:  # noqa: BLE001
             logger.warning("openai extract failed: %s", e)
+            if isinstance(e, APIStatusError):
+                raise ExtractorError(provider_error_message(self.name, e.status_code)) from None
             return None
 
         try:

@@ -124,8 +124,9 @@ export function FieldsPane({ showReExtract = true }: Props = {}) {
         </div>
       )}
       {session.extraction_errors.length > 0 && (
-        <div className="banner">
-          Initial extraction failed for page(s): {session.extraction_errors.join(", ")}
+        <div className="banner" role="alert">
+          Initial extraction failed for page(s): {session.extraction_errors.join(", ")}.{" "}
+          {session.extraction_error_message}
         </div>
       )}
       {session.schema.map((f) => (

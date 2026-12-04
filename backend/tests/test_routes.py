@@ -2,8 +2,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from anthropic import AsyncAnthropic
+from httpx import AsyncClient, MockTransport, Response
+from openai import AsyncOpenAI
 
 from app import session_store
+from app.providers import PROVIDERS
 
 FIXTURE = Path(__file__).parent / "fixtures" / "EC_1105-2-2.pdf"
 
@@ -27,10 +31,11 @@ def fake_extract():
         yield
 
 
-def _upload(client, **patches):
+def _upload(client, provider=None):
     return client.post(
         "/upload",
         files={"file": ("sample.pdf", FIXTURE.read_bytes(), "application/pdf")},
+        data={"provider": provider} if provider else None,
     )
 
 
@@ -67,6 +72,45 @@ def test_upload_records_extraction_errors(client):
         r = _upload(client)
     assert r.json()["extraction_errors"] == [1]
     assert r.json()["values"]["title"] == ""
+
+
+@pytest.mark.parametrize(
+    ("provider", "sdk", "error"),
+    [
+        ("anthropic", AsyncAnthropic, {"type": "authentication_error"}),
+        ("openai", AsyncOpenAI, {"code": "invalid_api_key", "type": "invalid_request_error"}),
+    ],
+)
+def test_extraction_reports_invalid_service_key(client, provider, sdk, error):
+    def reject_key(request):
+        return Response(401, json={"error": {**error, "message": "synthetic private detail"}})
+
+    sdk_client = sdk(
+        api_key="synthetic-test-key",
+        http_client=AsyncClient(transport=MockTransport(reject_key)),
+    )
+    with patch.object(PROVIDERS[provider], "_get_client", return_value=sdk_client):
+        upload = _upload(client, provider=provider)
+        assert upload.status_code == 200
+        session = upload.json()
+        assert session["extraction_errors"] == [1]
+        assert session["values"]["title"] == ""
+        sid = session["session_id"]
+        assert client.get(f"/sessions/{sid}/pdf").status_code == 200
+        retry = client.get(f"/sessions/{sid}/extract-page/stream", params={"page": 1})
+        non_streaming_retry = client.post(f"/sessions/{sid}/extract-page", json={"page": 1})
+
+    assert retry.status_code == 200
+    assert "event: error" in retry.text
+    assert "event: done" not in retry.text
+    assert non_streaming_retry.status_code == 502
+    message = session["extraction_error_message"]
+    assert provider in message.lower()
+    assert "API key" in message
+    assert "administrator" in message
+    assert message in retry.text
+    assert message == non_streaming_retry.json()["detail"]
+    assert "synthetic private detail" not in upload.text + retry.text + non_streaming_retry.text
 
 
 def test_get_pdf_returns_bytes(client, fake_extract):

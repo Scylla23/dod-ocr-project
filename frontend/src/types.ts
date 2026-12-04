@@ -21,6 +21,7 @@ export interface SessionData {
   values: Record<string, FieldValue>;
   original_extracted: Record<string, FieldValue>;
   extraction_errors: number[];
+  extraction_error_message?: string | null;
   citations: Record<string, Citation>;
   confidences: Record<string, number>;
 }
