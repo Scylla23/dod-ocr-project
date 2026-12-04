@@ -21,6 +21,7 @@ from app.pdf_renderer import (
     text_length,
 )
 from app.providers import DEFAULT_PROVIDER_NAME, PROVIDERS, list_providers
+from app.providers.base import ExtractorError, provider_error_message
 from app.schema import (
     CONFIDENCE_KEY,
     DEFAULT_SCHEMA,
@@ -191,10 +192,16 @@ async def upload(
     )
     schema = list(DEFAULT_SCHEMA)
 
+    async def extract_initial_page(i: int) -> dict | str | None:
+        try:
+            return await extractor.extract_page(page_images[i], schema, provider_name=provider)
+        except ExtractorError as e:
+            return str(e)
+
     pages_to_extract = list(range(min(AUTO_EXTRACT_PAGES, n_pages)))
     try:
         per_page_results_raw = await asyncio.wait_for(
-            asyncio.gather(*(extractor.extract_page(page_images[i], schema, provider_name=provider) for i in pages_to_extract)),
+            asyncio.gather(*(extract_initial_page(i) for i in pages_to_extract)),
             timeout=TOTAL_EXTRACT_TIMEOUT_S,
         )
     except asyncio.TimeoutError:
@@ -204,7 +211,11 @@ async def upload(
     per_page_results: list[dict | None] = []
     per_page_quotes: list[dict[str, str]] = []
     per_page_confidences: list[dict | None] = []
+    extraction_error_message = None
     for r in per_page_results_raw:
+        if isinstance(r, str):
+            extraction_error_message = extraction_error_message or r
+            r = None
         v, q = _split_evidence(r)
         v, c = _split_confidence(v)
         per_page_results.append(v)
@@ -250,7 +261,13 @@ async def upload(
         confidences=confidences,
     )
     sid = store.create(state)
-    return _serialize_session(sid, state)
+    return {
+        **_serialize_session(sid, state),
+        "extraction_error_message": (
+            extraction_error_message or provider_error_message(provider or DEFAULT_PROVIDER_NAME)
+            if extraction_errors else None
+        ),
+    }
 
 
 @router.get("/sessions/{sid}/pdf")
@@ -349,10 +366,13 @@ async def extract_single_page(sid: str, req: ExtractPageRequest):
     page_idx = req.page - 1
     if page_idx < 0 or page_idx >= len(state.page_images):
         raise HTTPException(400, "page out of range")
-    provider_name = req.provider or state.provider_name
-    raw = await extractor.extract_page(state.page_images[page_idx], state.schema, provider_name=provider_name)
+    provider_name = req.provider or state.provider_name or DEFAULT_PROVIDER_NAME
+    try:
+        raw = await extractor.extract_page(state.page_images[page_idx], state.schema, provider_name=provider_name)
+    except ExtractorError as e:
+        raise HTTPException(502, str(e)) from None
     if raw is None:
-        raise HTTPException(502, f"extraction failed for page {req.page}")
+        raise HTTPException(502, provider_error_message(provider_name))
     result, quotes = _split_evidence(raw)
     result, self_reports = _split_confidence(result)
     updated_fields: set[str] = set()
@@ -420,7 +440,7 @@ async def extract_page_stream(sid: str, page: int, provider: str | None = None):
     page_idx = page - 1
     if page_idx < 0 or page_idx >= len(state.page_images):
         raise HTTPException(400, "page out of range")
-    provider_name = provider or state.provider_name
+    provider_name = provider or state.provider_name or DEFAULT_PROVIDER_NAME
 
     image = state.page_images[page_idx]
     schema_snapshot = list(state.schema)
@@ -486,8 +506,8 @@ async def extract_page_stream(sid: str, page: int, provider: str | None = None):
             yield fmt("citations", new_cits)
             yield fmt("confidences", new_confidences)
             yield fmt("done", {})
-        except Exception as e:  # noqa: BLE001
-            yield fmt("error", {"message": str(e)})
+        except Exception:  # noqa: BLE001
+            yield fmt("error", {"message": provider_error_message(provider_name)})
 
     return StreamingResponse(
         event_gen(),

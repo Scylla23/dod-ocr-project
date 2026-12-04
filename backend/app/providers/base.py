@@ -10,9 +10,18 @@ class Provider(Protocol):
     name: str
 
     async def extract(self, image_png: bytes, schema: list["FieldDef"]) -> dict | None:
-        """Returns the extracted dict on success, None on any failure (timeout, API error, malformed response)."""
+        """Return extracted fields, None on failure, or raise a safe ExtractorError."""
         ...
 
 
 class ExtractorError(Exception):
-    """Raised when extraction fails in a recoverable way."""
+    """Extraction failure with a message safe to show in the UI."""
+
+
+def provider_error_message(provider: str, status: int | None = None) -> str:
+    if status == 401:
+        return (
+            f"{provider} could not authenticate with its service API key. "
+            "Ask an administrator to check the provider key, or upload again with another model."
+        )
+    return f"{provider} extraction failed. Retry the page or upload again with another model."

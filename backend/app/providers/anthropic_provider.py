@@ -6,8 +6,9 @@ import logging
 import os
 from typing import Any
 
-from anthropic import AsyncAnthropic
+from anthropic import APIStatusError, AsyncAnthropic
 
+from app.providers.base import ExtractorError, provider_error_message
 from app.schema import CONFIDENCE_PROMPT, EVIDENCE_PROMPT, FieldDef, build_tool_input_schema
 
 logger = logging.getLogger(__name__)
@@ -75,6 +76,8 @@ class AnthropicProvider:
             )
         except Exception as e:  # noqa: BLE001
             logger.warning("anthropic extract failed: %s", e)
+            if isinstance(e, APIStatusError):
+                raise ExtractorError(provider_error_message(self.name, e.status_code)) from None
             return None
 
         for block in response.content:
